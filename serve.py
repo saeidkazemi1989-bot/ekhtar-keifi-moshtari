@@ -22,6 +22,7 @@ import subprocess
 import threading
 import time
 import webbrowser
+import zipfile
 from http import HTTPStatus
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -47,6 +48,8 @@ BUILD_LOG = OUTPUT / "rebuild.log"
 BUILD_TIMEOUT = 900
 BUILD_LOCK = threading.Lock()
 BUILD_PENDING = False
+# اثر انگشت ورودی‌هایی که در ساخت جاری/آخر مصرف شده‌اند.
+BUILD_FINGERPRINT: dict[str, int] | None = None
 BUILD_STATE: dict = {
     "state": "idle",
     "started": None,
@@ -130,27 +133,36 @@ def _run_build() -> None:
         except OSError:
             error = f"ساخت گزارش با کد {code} متوقف شد"
 
-    global BUILD_PENDING
+    # اگر فایل تازه‌ای در حین ساخت رسیده، بدون نمایش «پایان» کاذب،
+    # دقیقاً یک ساخت دیگر روی آخرین نسخه‌ها انجام شود.
+    global BUILD_PENDING, BUILD_FINGERPRINT
+    current = storage.fingerprint()
     with BUILD_LOCK:
-        pending = BUILD_PENDING
+        again = current != BUILD_FINGERPRINT
         BUILD_PENDING = False
-        BUILD_STATE.update(
-            state="done" if code == 0 and not error else "error",
-            finished=time.time(),
-            error=error,
-            returncode=code,
-        )
-    if pending:
-        _start_build(trigger="queued")
+        if again:
+            BUILD_FINGERPRINT = current
+            BUILD_STATE.update(state="running", started=time.time(), finished=None,
+                               error="", returncode=None, trigger="queued")
+        else:
+            BUILD_STATE.update(state="done" if code == 0 and not error else "error",
+                               finished=time.time(), error=error, returncode=code)
+    if again:
+        threading.Thread(target=_run_build, daemon=True).start()
 
 
 def _start_build(trigger: str = "manual") -> bool:
-    """شروع ساخت؛ اگر ساخت دیگری در جریان است False برمی‌گرداند."""
-    global BUILD_PENDING
+    """یک ساخت در لحظه؛ تکرار تماشاگر برای همان ورودی در صف قرار نمی‌گیرد."""
+    global BUILD_PENDING, BUILD_FINGERPRINT
+    current = storage.fingerprint()
     with BUILD_LOCK:
         if BUILD_STATE["state"] == "running":
-            BUILD_PENDING = True
+            if current != BUILD_FINGERPRINT:
+                BUILD_PENDING = True
             return False
+        if trigger == "watch" and current == BUILD_FINGERPRINT:
+            return False
+        BUILD_FINGERPRINT = current
         BUILD_STATE.update(
             state="running",
             started=time.time(),
@@ -182,6 +194,31 @@ def _watch_loop(stop: threading.Event) -> None:
         changed_at = 0.0
         if _start_build(trigger="watch"):
             print("[watch] فایل‌ها تغییر کرد؛ ساخت خودکار گزارش آغاز شد.", flush=True)
+
+
+def _validate_input_workbook(key: str, payload: bytes) -> None:
+    """پیش از تغییر نسخهٔ فعال، ساختار پایهٔ ورودی را بررسی می‌کند."""
+    if key in {"manual", "template"}:
+        return
+    from openpyxl import load_workbook
+    workbook = load_workbook(io.BytesIO(payload), read_only=True, data_only=True)
+    try:
+        requirements = {
+            "warnings": {"گزارش اخطار کيفي": {"سريال اخطار", "شرح قطعه", "تاريخ تاييد"}},
+            "review": {"اخطار": {"سريال"}, "کلیم": {"شماره فني"}},
+            "listdata": {None: {"کد", "عنوان", "مشخصه فنی"}},
+            "catalog": {None: {"کد گروه محصول", "کد محصول", "نام محصول", "خانواده محصول", "نام محصول ترکیبی", "گروه محصول نهایی", "ایستگاه", "برنچ", "نفر گروه محصول"}},
+        }
+        for sheet_name, columns in requirements.get(key, {}).items():
+            if sheet_name is not None and sheet_name not in workbook.sheetnames:
+                raise ValueError(f"برگهٔ «{sheet_name}» در فایل پیدا نشد")
+            sheet = workbook[sheet_name] if sheet_name is not None else workbook.worksheets[0]
+            headers = {str(v).strip() for v in next(sheet.iter_rows(min_row=1, max_row=1, values_only=True), ()) if v is not None}
+            missing = columns - headers
+            if missing:
+                raise ValueError("ستون‌های ضروری موجود نیست: " + "، ".join(sorted(missing)))
+    finally:
+        workbook.close()
 
 
 class Handler(SimpleHTTPRequestHandler):
@@ -447,15 +484,20 @@ class Handler(SimpleHTTPRequestHandler):
             if len(payload) != length:
                 self._json({"ok": False, "error": "دریافت فایل کامل نشد؛ دوباره تلاش کنید"}, 400)
                 return
-            # اعتبارسنجی سبک: فایل اکسل/ورد واقعی باشد
-            if storage.INPUT_EXTENSIONS[key][0] == ".docx" and not payload.startswith(b"PK"):
-                self._json({"ok": False, "error": "فایل ورد معتبر نیست (docx لازم است)"}, 400)
+            # صرف وجود امضای PK به معنی فایل کامل اکسل/ورد نیست.
+            # فایل ناقص نباید نسخهٔ فعال ورودی را جایگزین کند.
+            try:
+                with zipfile.ZipFile(io.BytesIO(payload)) as archive:
+                    required = "word/document.xml" if key == "template" else "xl/workbook.xml"
+                    if required not in archive.namelist() or "[Content_Types].xml" not in archive.namelist():
+                        raise ValueError("missing Office structure")
+            except (zipfile.BadZipFile, ValueError):
+                self._json({"ok": False, "error": "فایل اکسل یا ورد معتبر و کامل نیست؛ نسخهٔ قبلی دست‌نخورده ماند"}, 400)
                 return
-            if payload[:4] not in {b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08"} and key != "template":
-                self._json(
-                    {"ok": False, "error": "فایل اکسل معتبر نیست؛ فایل xlsx را انتخاب کنید (نه xls قدیمی یا CSV)"},
-                    400,
-                )
+            try:
+                _validate_input_workbook(key, payload)
+            except Exception as error:  # noqa: BLE001
+                self._json({"ok": False, "error": f"ساختار فایل مناسب نیست: {error}؛ نسخهٔ قبلی حفظ شد"}, 400)
                 return
         except Exception:  # noqa: BLE001
             self._json({"ok": False, "error": "خواندن فایل ناموفق بود"}, 400)

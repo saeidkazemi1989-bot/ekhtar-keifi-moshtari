@@ -32,6 +32,8 @@ ROOT_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("قطعه معیوب", ("معيوب", "معیوب", "خراب", "ايراد داخلي", "ایراد داخلی", "سالم نبود", "نقص كيفي", "نقص کیفی", "ايراد كيفي قطعه", "ایراد کیفی قطعه")),
 )
 
+# نرمال‌سازی قواعد فقط یک بار انجام می‌شود، نه برای تک‌تک اخطارها.
+_NORMALIZED_RULES = tuple((name, tuple(normalize(k) for k in keywords)) for name, keywords in ROOT_RULES)
 UNKNOWN_ROOT = "اعلام نشده"
 UNKNOWN_PART = "نامشخص"
 
@@ -67,9 +69,8 @@ def _haystack(row: pd.Series) -> str:
 def root_cause(text: str) -> str:
     """ریشهٔ ایراد از متن نرمال‌شده (یا «اعلام نشده»)."""
     padded = f" {text} "
-    for name, keywords in ROOT_RULES:
-        for keyword in keywords:
-            key = normalize(keyword)
+    for name, keywords in _NORMALIZED_RULES:
+        for key in keywords:
             if not key:
                 continue
             if key.endswith(" "):
@@ -90,18 +91,23 @@ def add_root_cause(frame: pd.DataFrame) -> pd.DataFrame:
         return frame
 
     result = frame.copy()
-    result[ROOT_COLUMN] = [_root_of_row(row) for _, row in result.iterrows()]
+    mapping = _column_map(result)
+    columns = [_pick(result, column, mapping) for column in TEXT_COLUMNS]
+    result[ROOT_COLUMN] = [_root_of_row(row, columns) for _, row in result.iterrows()]
     result[PART_COLUMN] = _part_labels(result)
     return result
 
 
-def _root_of_row(row: pd.Series) -> str:
+def _root_of_row(row: pd.Series, columns: list[str | None] | None = None) -> str:
     defect = str(row.get("ایراد مشتری") or "")
     if defect:
         label = root_cause(normalize(defect))
         if label != UNKNOWN_ROOT:
             return label
-    return root_cause(_haystack(row))
+    if columns is None:
+        return root_cause(_haystack(row))
+    text = normalize(" ".join(str(row.get(col) or "") for col in columns if col))
+    return root_cause(text)
 
 
 def _part_labels(frame: pd.DataFrame) -> list[str]:

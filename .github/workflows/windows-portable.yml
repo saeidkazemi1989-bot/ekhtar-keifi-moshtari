@@ -21,6 +21,12 @@ jobs:
         run: python packaging/build_windows.py
       - name: Test actual Windows package
         run: python packaging/test_windows.py
+      - name: Test multiple file updates and recovery on Windows
+        run: portable-windows/runtime/python.exe packaging/test_updates.py portable-windows
+      - name: Install browser test dependency
+        run: npm install --no-save --no-package-lock playwright-core
+      - name: Test upload in Chromium on Windows
+        run: node packaging/test_browser.js
       - name: Zip portable folder
         shell: pwsh
         run: Compress-Archive -Path portable-windows -DestinationPath dashboard-windows.zip -CompressionLevel Optimal

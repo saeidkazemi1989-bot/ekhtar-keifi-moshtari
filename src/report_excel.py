@@ -46,6 +46,11 @@ PERSIAN_FONT = "Tahoma"
 
 THIN = Side(style="thin", color=BORDER_COLOR)
 BORDER = Border(left=THIN, right=THIN, top=THIN, bottom=THIN)
+# سبک‌ها immutable هستند و برای صدها هزار سلول به اشتراک گذاشته می‌شوند.
+_BODY_FONT = Font(name=PERSIAN_FONT, size=9, color="0F172A")
+_ALT_FILL = PatternFill("solid", fgColor=LIGHT_ROW)
+_CENTER_ALIGN = Alignment(horizontal="center", vertical="center")
+_RIGHT_ALIGN = Alignment(horizontal="right", vertical="center", wrap_text=False)
 
 
 def _to_python(value):
@@ -133,18 +138,18 @@ def _write_table(
         for index, name in enumerate(columns, start=1):
             value = _to_python(record[name])
             cell = ws.cell(row=excel_row, column=index, value=value)
-            cell.font = Font(name=PERSIAN_FONT, size=9, color="0F172A")
+            cell.font = _BODY_FONT
             cell.border = BORDER
             if offset % 2 == 0:
-                cell.fill = PatternFill("solid", fgColor=LIGHT_ROW)
+                cell.fill = _ALT_FILL
             if name in number_formats:
                 cell.number_format = number_formats[name]
-                cell.alignment = Alignment(horizontal="center", vertical="center")
+                cell.alignment = _CENTER_ALIGN
             elif isinstance(value, (int, float)):
                 cell.number_format = "#,##0"
-                cell.alignment = Alignment(horizontal="center", vertical="center")
+                cell.alignment = _CENTER_ALIGN
             else:
-                cell.alignment = Alignment(horizontal="right", vertical="center", wrap_text=False)
+                cell.alignment = _RIGHT_ALIGN
 
     last_row = header_row + len(data)
     if len(data):

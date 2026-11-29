@@ -3433,7 +3433,7 @@ function uploadInput(key,file){
       if(fill){ fill.style.width="100%"; }
       if(payload.inputs) UPLOAD_STATE.inputs=payload.inputs;
       toast(`فایل ${fileName} بارگذاری شد — ساخت گزارش شروع شد`);
-      waitForUploadBuild(fileName);
+      waitForUploadBuild(fileName,key);
     }else{
       if(status){ status.className="up-status fail"; status.textContent=(payload.error||"بارگذاری ناموفق بود"); }
       if(bar){ bar.classList.remove("show"); }
@@ -3448,32 +3448,50 @@ function uploadInput(key,file){
   };
   xhr.send(file);
 }
-async function waitForUploadBuild(fileName){
-  const status=$("#modal-body .up-status.busy")||null;
-  const banner=$("#update-banner-text");
+async function waitForUploadBuild(fileName,key){
+  const status=$(`#up-status-${key}`);
+  if(status){ status.className="up-status busy"; status.textContent="در انتظار ساخت گزارش…"; }
+  let failedPolls=0;
   for(let i=0;i<900;i++){
     await new Promise(resolve=>setTimeout(resolve,1500));
     let snapshot=null;
     try{
       const response=await fetch("/api/status",{cache:"no-store"});
-      snapshot=await response.json();
-    }catch(error){ continue; }
+      if(!response.ok) throw new Error("خطا در وضعیت سرور");
+      snapshot=await response.json(); failedPolls=0;
+    }catch(error){
+      if(++failedPolls>=10){
+        if(status){ status.className="up-status fail"; status.textContent="فایل ذخیره شد، اما ارتباط با برنامه قطع شد"; }
+        const apply=$("#update-banner-apply"); if(apply) apply.disabled=false;
+        showUpdateBanner("ارتباط با برنامه قطع شد؛ پنجرهٔ برنامه را بررسی و دوباره باز کنید.");
+        return;
+      }
+      continue;
+    }
     setAutoBadge(snapshot);
-    if(banner) banner.textContent=`در حال ساخت گزارش با فایل‌های تازه… ${Math.floor(snapshot.elapsed||0)} ثانیه`;
+    const stage=(snapshot.log||"").split("\n").map(x=>x.trim()).filter(Boolean).pop()||"در حال آماده‌سازی";
+    if(snapshot.state==="running"){
+      showUpdateBanner(`در حال ساخت گزارش… ${Math.floor(snapshot.elapsed||0)} ثانیه · ${stage}`);
+      const apply=$("#update-banner-apply"); if(apply) apply.disabled=true;
+      if(status) status.textContent=`در حال ساخت گزارش… ${Math.floor(snapshot.elapsed||0)} ثانیه`;
+    }
     if(snapshot.state==="done"){
+      const apply=$("#update-banner-apply"); if(apply) apply.disabled=false;
       toast("گزارش با دادهٔ تازه ساخته شد ✓");
       if(snapshot.buildId) PAGE_BUILD=snapshot.buildId;
-      setTimeout(()=>reloadNewBuild(),900);
+      if(FORM_DIRTY){ showUpdateBanner("گزارش تازه آماده است؛ ابتدا فرم 8D را ذخیره کنید."); }
+      else setTimeout(()=>reloadNewBuild(),900);
       return;
     }
     if(snapshot.state==="error"){
+      const apply=$("#update-banner-apply"); if(apply) apply.disabled=false;
       toast("ساخت گزارش ناموفق بود: "+(snapshot.error||""));
       if(status){ status.className="up-status fail"; status.textContent="فایل ذخیره شد اما ساخت گزارش خطا داد"; }
       showUpdateBanner("فایل ذخیره شد؛ ساخت گزارش خطا داد — شرح در output/rebuild.log");
       return;
     }
   }
-  toast("ساخت گزارش طول کشید؛ خودکار تازه می‌شود");
+  showUpdateBanner("پیگیری ساخت به پایان رسید؛ وضعیت برنامه و output/rebuild.log را بررسی کنید.");
 }
 function syncBarsCompareLegend(){
   const legend=$("#bars-legend");
@@ -3493,7 +3511,7 @@ function hideUpdateBanner(){
   const banner=$("#update-banner"); if(banner) banner.classList.remove("show");
 }
 function reloadNewBuild(){
-  FORM_DIRTY=false;
+  if(FORM_DIRTY){ toast("ابتدا تغییرات فرم 8D را ذخیره کنید"); return; }
   location.replace("/?v="+Date.now());
 }
 function setAutoBadge(status){
@@ -3506,17 +3524,25 @@ function setAutoBadge(status){
   if(dot) dot.classList.toggle("off", status.state!=="running");
   if(text) text.textContent = status.state==="running"
     ? `در حال ساخت گزارش… ${Math.floor(status.elapsed||0)} ثانیه`
-    : "به‌روزرسانی خودکار: روشن";
+    : status.state==="error" ? "ساخت گزارش ناموفق بود" : "به‌روزرسانی خودکار: روشن";
 }
+let STATUS_FAILURES=0;
 async function pollStatus(){
   if(location.protocol==="file:") return;
   try{
     const response=await fetch("/api/status",{cache:"no-store"});
-    if(!response.ok) return;
+    if(!response.ok) throw new Error("status unavailable");
     const status=await response.json();
+    STATUS_FAILURES=0;
     setAutoBadge(status);
+    if(status.state==="error"){
+      showUpdateBanner("ساخت گزارش ناموفق بود: "+(status.error||"شرح در output/rebuild.log"));
+      return;
+    }
     if(!status.buildId) return;
     if(PAGE_BUILD===null){ PAGE_BUILD=status.buildId; return; }
+    // تا پایان همهٔ ساخت‌های در صف، نسخهٔ نیمه‌تمام را بارگذاری نکن.
+    if(status.state==="running") return;
     if(status.buildId!==PAGE_BUILD){
       PAGE_BUILD=status.buildId;
       if(FORM_DIRTY){
@@ -3525,7 +3551,13 @@ async function pollStatus(){
         reloadNewBuild();
       }
     }
-  }catch(error){ /* سرور در دسترس نیست؛ صفحه ثابت می‌ماند */ }
+  }catch(error){
+    if(++STATUS_FAILURES>=3){
+      const text=$("#auto-refresh-text"); if(text) text.textContent="ارتباط با برنامه قطع است";
+      const dot=$("#auto-refresh-badge .dot-live"); if(dot) dot.classList.add("off");
+      showUpdateBanner("ارتباط با برنامه قطع شده است؛ پنجرهٔ برنامه را بررسی کنید.");
+    }
+  }
 }
 async function refreshDashboard(){
   const btn=$("#refresh-data"); if(!btn) return;

@@ -13,7 +13,11 @@
 
 from __future__ import annotations
 
+import json
+import os
+import shutil
 import sys
+import tempfile
 import time
 import traceback
 from pathlib import Path
@@ -200,7 +204,7 @@ def main() -> int:
     # ایمپورت‌ها بعد از بررسی انجام می‌شوند تا پیام خطا خوانا باشد
     import pandas as pd
 
-    from src import eight_d_store, manual_fix, storage
+    from src import eight_d_store, incremental, manual_fix, storage
     from src.aggregate import tech_table
     from src.catalog import add_branch, load_catalog
     from src import defect_learn
@@ -243,7 +247,10 @@ def main() -> int:
 
     log("۲) ساخت نقشهٔ محصولات و تطبیق اخطارها…")
     mapper = ProductMapper(LISTDATA_FILE, catalog)
-    enriched = enrich_warnings(warnings, mapper)
+    dependencies = [LISTDATA_FILE, CATALOG_FILE] + [ROOT / "src" / name for name in ("mapper.py", "catalog.py", "taxonomy.py", "normalize.py")]
+    namespace = incremental.mapping_namespace(warnings, dependencies)
+    enriched, reused, computed = incremental.enrich_cached(warnings, mapper, namespace, storage.DATA_DIR / "cache" / "warning-mapping.sqlite3")
+    log(f"   تطبیق اخطارها: {reused:,} ردیف بدون تغییر استفادهٔ مجدد | {computed:,} ردیف جدید یا تغییرکرده پردازش شد")
 
     # برگه‌های بررسی و کلیم‌ها بر اساس سریال اخطار به داده متصل می‌شوند
     unmatched_review = None
@@ -395,16 +402,21 @@ def main() -> int:
     if learned and manual_file:
         sources["manual_pattern"] = manual_file.name
 
-    excel_path = OUTPUT_DIR / "گزارش دسته‌بندی اخطارهای کیفی.xlsx"
-    html_path = OUTPUT_DIR / "داشبورد اخطارهای کیفی.html"
-    data_path = OUTPUT_DIR / "داده کامل اخطارها.xlsx"
-    forms_path = OUTPUT_DIR / "فرم 8D اخطارها.docx"
+    # گزارش ابتدا در پوشهٔ موقت ساخته می‌شود؛ شکست ساخت، نسخهٔ سالم قبلی
+    # داشبورد را خراب نمی‌کند. شناسهٔ داده فقط در پایان انتشار تغییر می‌کند.
+    staging = tempfile.TemporaryDirectory(prefix=".building-", dir=OUTPUT_DIR)
+    work_output = Path(staging.name)
+    excel_path = work_output / "گزارش دسته‌بندی اخطارهای کیفی.xlsx"
+    html_path = work_output / "داشبورد اخطارهای کیفی.html"
+    data_path = work_output / "داده کامل اخطارها.xlsx"
+    forms_path = work_output / "فرم 8D اخطارها.docx"
 
     checks = grouping_checks(enriched)
 
     log("۳) ساخت فرم‌های 8D…")
     eight_d = pd.DataFrame()
     forms_written = False
+    form_cache_record = None
     store_file = eight_d_store.store_path()
     entries = eight_d_store.load(store_file)
     if entries:
@@ -444,11 +456,27 @@ def main() -> int:
             log(f"   فرم رسمی QA-DA-02-C: {official.relative_to(ROOT)}")
             return 0
         try:
-            path, count = build_8d_document(
-                form_rows, EIGHT_D_TEMPLATE, forms_path, entries=entries
-            )
+            # سند یکپارچهٔ 8D تنها وقتی دوباره ساخته می‌شود که محتوای
+            # مؤثر فرم‌ها، اطلاعات دستی، قالب یا کد آن واقعاً تغییر کند.
+            cache_meta = storage.DATA_DIR / "cache" / "8d-document.json"
+            document_inputs = [EIGHT_D_TEMPLATE, ROOT / "src" / "report_8d.py", ROOT / "src" / "eight_d_store.py"]
+            signature = incremental.document_signature(form_rows, entries, document_inputs)
+            previous_doc = OUTPUT_DIR / forms_path.name
+            try:
+                previous = json.loads(cache_meta.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                previous = {}
+            reuse_doc = (previous_doc.exists() and previous.get("signature") == signature and
+                         previous.get("document_hash") == incremental.file_digest(previous_doc))
+            if reuse_doc:
+                shutil.copy2(previous_doc, forms_path)
+                count = len(form_rows)
+                log(f"   {count:,} فرم 8D بدون تغییر؛ سند قبلی استفاده شد")
+            else:
+                _, count = build_8d_document(form_rows, EIGHT_D_TEMPLATE, forms_path, entries=entries)
+                log(f"   {count:,} فرم 8D ساخته شد: {forms_path.name} (فرم برای هر {len(all_forms):,} اخطار در داشبورد)")
+            form_cache_record = {"signature": signature, "document_hash": incremental.file_digest(forms_path)}
             forms_written = True
-            log(f"   {count:,} فرم 8D ساخته شد: {path.name} (فرم برای هر {len(all_forms):,} اخطار در داشبورد)")
         except Exception as error:
             log(f"   [هشدار] فایل ورد فرم‌های 8D ساخته نشد: {error}")
             log("           بقیهٔ گزارش ساخته می‌شود. برای ساخت فرم‌ها اجرا کنید:")
@@ -482,9 +510,9 @@ def main() -> int:
     log("   " + str(html_path.relative_to(ROOT)))
     build_html(
         enriched,
-        OUTPUT_DIR / "index.html",
+        work_output / "index.html",
         sources,
-        data_file=OUTPUT_DIR / "dashboard-data.js",
+        data_file=work_output / "dashboard-data.js",
         checks=checks,
         unmatched=unmatched_review,
         entries=entries,
@@ -495,6 +523,26 @@ def main() -> int:
     enriched.to_excel(data_path, index=False)
     log("   " + str(data_path.relative_to(ROOT)))
 
+    # دادهٔ جاوااسکریپت آخرین فایل منتشرشده است؛ تغییر شناسهٔ آن فقط پس از
+    # تکمیل همهٔ خروجی‌ها به مرورگر اعلام می‌شود.
+    for filename in (
+        data_path.name, excel_path.name, forms_path.name, html_path.name,
+        "index.html", "dashboard-data.js",
+    ):
+        candidate = work_output / filename
+        if candidate.exists():
+            os.replace(candidate, OUTPUT_DIR / filename)
+    staging.cleanup()
+    if form_cache_record is not None:
+        try:
+            cache_meta.parent.mkdir(parents=True, exist_ok=True)
+            temp_meta = cache_meta.with_suffix(".tmp")
+            temp_meta.write_text(json.dumps(form_cache_record, ensure_ascii=False), encoding="utf-8")
+            os.replace(temp_meta, cache_meta)
+        except OSError as error:
+            log(f"   [هشدار] ذخیرهٔ حافظهٔ موقت فرم 8D ناموفق بود: {error}")
+    excel_path, html_path, data_path, forms_path = (OUTPUT_DIR / p.name for p in (excel_path, html_path, data_path, forms_path))
+    log("   انتشار گزارش کامل شد.")
     log("")
     log("فایل‌های ساخته‌شده:")
     for path in (excel_path, html_path, data_path, forms_path):

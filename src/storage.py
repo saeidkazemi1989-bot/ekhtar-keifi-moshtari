@@ -15,7 +15,9 @@
 
 from __future__ import annotations
 
+import os
 import shutil
+import tempfile
 from datetime import datetime
 from pathlib import Path
 
@@ -212,7 +214,17 @@ def save_input(key: str, filename: str, payload: bytes) -> dict:
     while target.exists():
         target = target_dir / f"{key}-{stamp}-{counter}{suffix}"
         counter += 1
-    target.write_bytes(payload)
+    temporary = None
+    try:
+        # نام موقت در فهرست ورودی‌های فعال قرار نمی‌گیرد؛ ساخت هم‌زمان فایل
+        # ناقص را نمی‌خواند. جایگزینی در همان پوشه اتمی است.
+        with tempfile.NamedTemporaryFile(dir=target_dir, prefix=".upload-", delete=False) as stream:
+            temporary = stream.name
+            stream.write(payload)
+        os.replace(temporary, target)
+    finally:
+        if temporary and os.path.exists(temporary):
+            os.unlink(temporary)
     # نسخه‌های بارگذاری‌شده هر ورودی: ۵ نسخهٔ آخر نگه داشته می‌شود
     for old in _input_versions(key)[5:]:
         try:
