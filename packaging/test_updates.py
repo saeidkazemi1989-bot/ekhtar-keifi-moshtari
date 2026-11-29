@@ -164,11 +164,11 @@ assert reused==len(w) and computed==0,(reused,computed)
 if __name__=='__main__':
     try:
         main()
-    except Exception:
+    except BaseException:
         import traceback
-        details = traceback.format_exc()
-        print(details, file=sys.stderr)
+        details = traceback.format_exc().encode('ascii', 'backslashreplace').decode('ascii')
         # CI annotations remain accessible even where full build logs cannot be downloaded.
         if os.environ.get('GITHUB_ACTIONS'):
             print('::error::' + details.replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A'), flush=True)
+        print(details, file=sys.stderr)
         raise SystemExit(1)

@@ -22,7 +22,16 @@ jobs:
       - name: Test actual Windows package
         run: python packaging/test_windows.py
       - name: Test multiple file updates and recovery on Windows
-        run: portable-windows/runtime/python.exe packaging/test_updates.py portable-windows
+        shell: pwsh
+        run: |
+          $env:PYTHONIOENCODING = 'utf-8'
+          & ".\portable-windows\runtime\python.exe" packaging/test_updates.py portable-windows 2>&1 | Tee-Object -FilePath update-test.log
+          $result = $LASTEXITCODE
+          if ($result -ne 0) {
+            $content = (Get-Content update-test.log -Raw) -replace '%', '%25' -replace "`r", '%0D' -replace "`n", '%0A'
+            Write-Output "::error::$content"
+            exit $result
+          }
       - name: Install browser test dependency
         run: npm install --no-save --no-package-lock playwright-core
       - name: Test upload in Chromium on Windows
