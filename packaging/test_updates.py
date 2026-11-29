@@ -161,4 +161,14 @@ assert reused==len(w) and computed==0,(reused,computed)
             except subprocess.TimeoutExpired: process.kill(); process.wait()
             server_log.close()
 
-if __name__=='__main__': main()
+if __name__=='__main__':
+    try:
+        main()
+    except Exception:
+        import traceback
+        details = traceback.format_exc()
+        print(details, file=sys.stderr)
+        # CI annotations remain accessible even where full build logs cannot be downloaded.
+        if os.environ.get('GITHUB_ACTIONS'):
+            print('::error::' + details.replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A'), flush=True)
+        raise SystemExit(1)
