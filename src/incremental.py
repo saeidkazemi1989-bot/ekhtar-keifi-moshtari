@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from contextlib import closing
 import sqlite3
 import sys
 
@@ -49,7 +50,7 @@ def enrich_cached(warnings: pd.DataFrame, mapper, namespace: str, cache_path: Pa
     try:
         hashes = pd.util.hash_pandas_object(warnings, index=False, categorize=False).astype(str).tolist()
         cache_path.parent.mkdir(parents=True, exist_ok=True)
-        with sqlite3.connect(cache_path, timeout=5) as db:
+        with closing(sqlite3.connect(cache_path, timeout=5)) as db, db:
             db.execute('CREATE TABLE IF NOT EXISTS mapped (namespace TEXT, hash TEXT, value TEXT NOT NULL, PRIMARY KEY(namespace, hash))')
             cached = {key: json.loads(value) for key, value in db.execute('SELECT hash, value FROM mapped WHERE namespace=?', (namespace,))}
             missing = [i for i, key in enumerate(hashes) if key not in cached]

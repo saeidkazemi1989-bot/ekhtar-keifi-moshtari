@@ -5,6 +5,7 @@ bundled runtime is used. No real user data is edited.
 """
 from __future__ import annotations
 import json
+from contextlib import closing
 import os
 import re
 import shutil
@@ -69,7 +70,7 @@ def main():
             else: raise TimeoutError('server not available')
             before=data(); old_count=len(before['warnings'])
             cache_file=app/'data'/'cache'/'warning-mapping.sqlite3'
-            with sqlite3.connect(cache_file) as db: cached_before=db.execute('SELECT COUNT(*) FROM mapped').fetchone()[0]
+            with closing(sqlite3.connect(cache_file)) as db: cached_before=db.execute('SELECT COUNT(*) FROM mapped').fetchone()[0]
             wb=openpyxl.load_workbook(app/'گزارش اخطار کيفي (3).xlsx')
             ws=wb['گزارش اخطار کيفي']; header=[c.value for c in ws[1]]
             serial_col=header.index('سريال اخطار')+1; make_col=header.index('گروه ساخت')+1
@@ -105,11 +106,13 @@ def main():
             assert rows[review_serial]['cause']=='ریشه به‌روزشدهٔ آزمون' and rows[review_serial]['process']=='مواد اولیه'
             assert len(starts)<=2, f'unexpected duplicate builds: {len(starts)}'
             log=status.get('log','')
-            with sqlite3.connect(cache_file) as db: cached_after=db.execute('SELECT COUNT(*) FROM mapped').fetchone()[0]
+            with closing(sqlite3.connect(cache_file)) as db: cached_after=db.execute('SELECT COUNT(*) FROM mapped').fetchone()[0]
             assert cached_after==cached_before+2, (cached_before,cached_after,log[-4000:])
             print('PASS: 4 uploads, new row, changed row, review merge, reuse and bounded queue', 'builds=',len(starts), flush=True)
             # Recompute the updated snapshot without cache and compare each mapped field.
-            compare_code = r"""import pandas as pd
+            compare_code = r"""import sys
+sys.path.insert(0, '.')
+import pandas as pd
 from pathlib import Path
 from src.catalog import load_catalog
 from src.mapper import ProductMapper,enrich_warnings
