@@ -21,7 +21,8 @@ async function main(){
   const port=listener.address().port;
   await new Promise(resolve=>listener.close(resolve));
   const base=`http://127.0.0.1:${port}/`;
-  const server=spawn(python,['serve.py','--host','127.0.0.1','--port',String(port),'--no-browser','--no-watch'],{cwd:app,env:{...process.env,PYTHONIOENCODING:'utf-8'},stdio:'ignore'});
+  const logPath=path.join(temporary,'server.log'), logFd=fs.openSync(logPath,'w');
+  const server=spawn(python,['serve.py','--host','127.0.0.1','--port',String(port),'--no-browser','--no-watch'],{cwd:app,env:{...process.env,PYTHONIOENCODING:'utf-8'},stdio:['ignore',logFd,logFd]});
   let browser;
   try{
     for(let n=0;n<100;n++){
@@ -45,11 +46,16 @@ async function main(){
     if(!await page.evaluate(()=>window.DASHBOARD_DATA.warnings.some(r=>r.id===900000123))) throw Error('New warning missing');
     if(errors.length) throw Error('Browser errors: '+errors.join('; '));
     console.log('PASS: real Chromium upload, rebuild and automatic reload with new warning');
+  } catch (e) {
+    try { e.message += '\nSERVER STATUS: '+await (await fetch(base+'api/status')).text(); } catch (_) {}
+    try { e.message += '\nSERVER LOG: '+fs.readFileSync(logPath,'utf8').slice(-4000); } catch (_) {}
+    throw e;
   } finally {
     if(browser) await browser.close();
     server.kill();
     await new Promise(resolve=>{if(server.exitCode!==null) resolve();else server.once('exit',resolve)});
-    fs.rmSync(temporary,{recursive:true,force:true});
+    fs.closeSync(logFd);
+    fs.rmSync(temporary,{recursive:true,force:true,maxRetries:5,retryDelay:500});
   }
 }
-main().catch(e=>{console.error(e);process.exitCode=1});
+main().catch(e=>{const details=String(e.stack||e);if(process.env.GITHUB_ACTIONS)console.log('::error::'+details.replace(/%/g,'%25').replace(/\r/g,'%0D').replace(/\n/g,'%0A'));console.error(details);process.exitCode=1});

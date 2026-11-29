@@ -35,7 +35,15 @@ jobs:
       - name: Install browser test dependency
         run: npm install --no-save --no-package-lock playwright-core
       - name: Test upload in Chromium on Windows
-        run: node packaging/test_browser.js
+        shell: pwsh
+        run: |
+          node packaging/test_browser.js 2>&1 | Tee-Object -FilePath browser-test.log
+          $result = $LASTEXITCODE
+          if ($result -ne 0) {
+            $content = (Get-Content browser-test.log -Raw) -replace '%', '%25' -replace "`r", '%0D' -replace "`n", '%0A'
+            Write-Output "::error::$content"
+            exit $result
+          }
       - name: Zip portable folder
         shell: pwsh
         run: Compress-Archive -Path portable-windows -DestinationPath dashboard-windows.zip -CompressionLevel Optimal
