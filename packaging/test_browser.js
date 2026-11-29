@@ -37,9 +37,13 @@ async function main(){
     await page.goto(base,{waitUntil:'load'});
     const initial=await page.evaluate(()=>window.DASHBOARD_DATA.warnings.length);
     await page.locator('#open-upload').click();
-    await page.locator('#up-file-warnings').waitFor();
+    const pick=page.locator('[data-pick="warnings"]');
+    await pick.waitFor({state:'visible'});
+    const chooserPromise=page.waitForEvent('filechooser');
+    await pick.click();
+    const chooser=await chooserPromise;
     const response=page.waitForResponse(r=>r.url().endsWith('/api/inputs/upload') && r.request().method()==='POST');
-    await page.locator('#up-file-warnings').setInputFiles(newfile);
+    await chooser.setFiles(newfile);
     const uploaded=await response;
     if(!uploaded.ok()) throw Error('Upload failed: '+await uploaded.text());
     await page.waitForFunction(n=>window.DASHBOARD_DATA && window.DASHBOARD_DATA.warnings.length===n+1,initial,{timeout:180000});
